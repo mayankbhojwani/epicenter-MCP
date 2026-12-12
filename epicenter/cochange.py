@@ -21,7 +21,7 @@ from .pipeline import (
     DefinitionVisitor,
     module_name_for,
     package_prefix_for,
-    src_layout_dirs,
+    source_roots_for,
     strip_src_layout,
 )
 
@@ -179,7 +179,7 @@ def analyze_history(realm, max_commits=DEFAULT_MAX_COMMITS, progress=None):
         return None
 
     package_prefix = package_prefix_for(realm)
-    src_dirs = src_layout_dirs(realm)
+    src_dirs = source_roots_for(realm)
     rel_realm = os.path.relpath(realm, root)
 
     log = _git(

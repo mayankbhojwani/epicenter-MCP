@@ -1,4 +1,5 @@
 import os
+import re
 import ast
 import builtins
 from .database import save_code_graph_to_db
@@ -47,6 +48,16 @@ UNWRAPPED_GENERICS = {
 }
 
 
+EXCLUDED_DIRS = {
+    ".git", "__pycache__", ".agents", "scratch", "node_modules",
+    ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    "site-packages", "build", "dist", ".eggs",
+}
+
+# `import src.x` / `from src import x`: code that names src as a package.
+SRC_IMPORT = re.compile(r"^\s*(?:from|import)\s+src\b", re.MULTILINE)
+
+
 def is_environment_dir(path):
     """
     True for a virtualenv or conda environment.
@@ -61,6 +72,19 @@ def is_environment_dir(path):
         or os.path.isdir(os.path.join(path, "conda-meta"))      # conda
         or os.path.isdir(os.path.join(path, "site-packages"))   # bare prefix
     )
+
+
+def python_files(root_dir):
+    """Paths of the source files worth indexing under a directory."""
+    for root, dirs, files in os.walk(root_dir):
+        dirs[:] = [
+            d for d in dirs
+            if d not in EXCLUDED_DIRS
+            and not is_environment_dir(os.path.join(root, d))
+        ]
+        for file in files:
+            if file.endswith(".py"):
+                yield os.path.join(root, file)
 
 
 def module_name_for(rel_path, package_prefix=()):
@@ -94,9 +118,9 @@ def src_layout_dirs(root_dir):
     Top-level directories pyproject.toml declares as a src/ layout - a
     `packages` field pointing under a subdirectory (`src/mypackage`), via
     either setuptools or hatchling, or setuptools naming the directory itself
-    through `package-dir` or `packages.find.where`. A file under one of these carries the
-    directory's name in its path but not in its import path, so the parser
-    must drop it too: otherwise `from mypackage.x import y` inside
+    through `package-dir` or `packages.find.where`. A file under one of these
+    carries the directory's name in its path but not in its import path, so
+    the parser must drop it too: otherwise `from mypackage.x import y` inside
     src/mypackage/x.py never matches the symbol parsed from that file, and
     every absolute self-import in the package silently fails to resolve.
 
@@ -163,6 +187,50 @@ def src_layout_dirs(root_dir):
     return dirs
 
 
+def has_implicit_src_layout(root_dir):
+    """
+    True when src/ is a source root that no setting declares.
+
+    Flit, hatchling and setuptools all find src/<package> on their own, and
+    older projects say so only in setup.py, which cannot be read without
+    running it. The layout itself is the evidence: a packaged project with a
+    src directory that is not a package. Some applications do import through
+    it (`from src.utils import x`) with no __init__.py, so any such import
+    rules the layout out.
+    """
+    src = os.path.join(root_dir, "src")
+    if not os.path.isdir(src) or os.path.isfile(os.path.join(src, "__init__.py")):
+        return False
+    if not any(
+        os.path.isfile(os.path.join(root_dir, name))
+        for name in ("pyproject.toml", "setup.py", "setup.cfg")
+    ):
+        return False
+    if not any(
+        name.endswith(".py") or os.path.isfile(os.path.join(src, name, "__init__.py"))
+        for name in os.listdir(src)
+    ):
+        return False
+
+    for path in python_files(root_dir):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                if SRC_IMPORT.search(f.read()):
+                    return False
+        except (OSError, UnicodeDecodeError):
+            continue
+    return True
+
+
+def source_roots_for(root_dir):
+    """Every top-level directory to drop from module names: those declared in
+    pyproject.toml, plus an undeclared src/."""
+    dirs = src_layout_dirs(root_dir)
+    if "src" not in dirs and has_implicit_src_layout(root_dir):
+        dirs.add("src")
+    return dirs
+
+
 def strip_src_layout(rel_path, src_dirs):
     """Drops a leading src-layout directory (see `src_layout_dirs`) from a
     path already relative to the indexed root, so the parsed module name
@@ -197,6 +265,57 @@ def absolute_import_module(module_name, is_package, node):
     if node.module:
         return f"{base}.{node.module}" if base else node.module
     return base
+
+
+class ReexportResolver:
+    """
+    Follows a name through the modules that re-export it to its definition.
+
+    `from ..datastructures import ETags` names pkg.datastructures.ETags, but
+    the class lives in pkg.datastructures.etag and the package's __init__ only
+    imports it. No symbol exists under the name as written, so without this
+    every caller going through a package's public surface is lost.
+    """
+    def __init__(self, local_symbols, module_imports, module_stars):
+        self.local_symbols = local_symbols
+        self.module_imports = module_imports
+        self.module_stars = module_stars
+        self.resolved = {}
+
+    def __call__(self, name):
+        """The defining symbol's name, or `name` unchanged if none is found."""
+        if name not in self.resolved:
+            self.resolved[name] = self._follow(name, set()) or name
+        return self.resolved[name]
+
+    def _follow(self, name, seen):
+        if name in self.local_symbols:
+            return name
+        if name in seen:
+            return None             # modules importing each other in a circle
+        seen.add(name)
+
+        # Only the innermost module owns the name: pkg.mod.Thing.method is
+        # looked up in pkg.mod, and `.method` is carried along. Trying outer
+        # packages too would be wrong, and multiplies through nested star
+        # imports until a library like networkx never finishes.
+        parts = name.split(".")
+        split = len(parts) - 1
+        while split and ".".join(parts[:split]) not in self.module_imports:
+            split -= 1
+        if not split:
+            return None             # outside this codebase
+        module, exported, rest = ".".join(parts[:split]), parts[split], parts[split + 1:]
+
+        target = self.module_imports[module].get(exported)
+        candidates = [target] if target else []
+        if not exported.startswith("_"):
+            candidates += [f"{star}.{exported}" for star in self.module_stars[module]]
+        for candidate in candidates:
+            found = self._follow(".".join([candidate, *rest]), seen)
+            if found:
+                return found
+        return None
 
 
 def annotation_raw_name(node):
@@ -256,6 +375,7 @@ class DefinitionVisitor(ast.NodeVisitor):
         self.class_symbols = set()
         self.raw_returns = {}
         self.imports = {}
+        self.star_imports = []
         self.spans = {}   # symbol -> (first line, last line)
 
     def visit_Import(self, node):
@@ -267,6 +387,7 @@ class DefinitionVisitor(ast.NodeVisitor):
         module = absolute_import_module(self.module_name, self.is_package, node)
         for alias in node.names:
             if alias.name == "*":
+                self.star_imports.append(module)
                 continue
             name = alias.asname or alias.name
             self.imports[name] = f"{module}.{alias.name}" if module else alias.name
@@ -314,9 +435,10 @@ class CodeASTVisitor(ast.NodeVisitor):
     and classifies nodes against the codebase symbol table.
     """
     def __init__(self, module_name, local_symbols, class_symbols=None, return_types=None,
-                 is_package=False):
+                 is_package=False, canonical=None):
         self.module_name = module_name
         self.is_package = is_package
+        self.canonical = canonical or (lambda name: name)
         self.local_symbols = local_symbols
         self.class_symbols = class_symbols or set()
         self.return_types = return_types or {}
@@ -423,6 +545,27 @@ class CodeASTVisitor(ast.NodeVisitor):
             self.module_roles.add("entrypoint")
         self.generic_visit(node)
         
+    def visit_Module(self, node):
+        """
+        Learns the module's own imports before visiting any function. An
+        import at the foot of the file, placed there to break a cycle, is
+        bound by the time the functions above it run.
+        """
+        for statement in node.body:
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    self.imports[alias.asname or alias.name] = alias.name
+            elif isinstance(statement, ast.ImportFrom):
+                for alias in statement.names:
+                    if alias.name != "*":
+                        self.imports[alias.asname or alias.name] = self.imported_name(statement, alias)
+        self.generic_visit(node)
+
+    def imported_name(self, node, alias):
+        """The symbol an imported name is bound to, followed to its definition."""
+        module = absolute_import_module(self.module_name, self.is_package, node)
+        return self.canonical(f"{module}.{alias.name}" if module else alias.name)
+
     def visit_Import(self, node):
         for alias in node.names:
             name = alias.asname or alias.name
@@ -446,7 +589,7 @@ class CodeASTVisitor(ast.NodeVisitor):
                 })
             else:
                 name = alias.asname or alias.name
-                target = f"{module}.{alias.name}" if module else alias.name
+                target = self.imported_name(node, alias)
                 self.imports[name] = target
                 self.edges.append({
                     "source": self.module_name,
@@ -483,7 +626,7 @@ class CodeASTVisitor(ast.NodeVisitor):
 
         parts = name.split(".")
         if parts[0] in self.imports:
-            return f"{self.imports[parts[0]]}.{'.'.join(parts[1:])}"
+            return self.canonical(f"{self.imports[parts[0]]}.{'.'.join(parts[1:])}")
 
         # A class defined in this module.
         local_candidate = f"{self.module_name}.{name}"
@@ -848,7 +991,7 @@ class CodeASTVisitor(ast.NodeVisitor):
         parts = name.split(".")
         if parts[0] in self.imports:
             resolved_module = self.imports[parts[0]]
-            return f"{resolved_module}.{'.'.join(parts[1:])}"
+            return self.canonical(f"{resolved_module}.{'.'.join(parts[1:])}")
 
         if parts[0] == "self" and self.current_class:
             if len(parts) == 1:
@@ -946,14 +1089,8 @@ def parse_repository(root_dir):
     # src/mypackage/) would otherwise drop the package's own name, so the
     # code's absolute self-imports never match the symbols parsed from it.
     package_prefix = package_prefix_for(root_dir)
-    src_dirs = src_layout_dirs(root_dir)
+    src_dirs = source_roots_for(root_dir)
 
-    exclude_dirs = {
-        ".git", "__pycache__", ".agents", "scratch", "node_modules",
-        ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-        "site-packages", "build", "dist", ".eggs",
-    }
-    
     # ─── Pass 1: Collect Defined Symbols ───
     # A file that fails to parse contributes nothing at all - every symbol
     # in it vanishes from the graph. Surfaced rather than printed and
@@ -965,10 +1102,11 @@ def parse_repository(root_dir):
     class_symbols = set()
     raw_returns = {}
     module_imports = {}
+    module_stars = {}
     for root, dirs, files in os.walk(root_dir):
         dirs[:] = [
             d for d in dirs
-            if d not in exclude_dirs
+            if d not in EXCLUDED_DIRS
             and not is_environment_dir(os.path.join(root, d))
         ]
         for file in files:
@@ -990,12 +1128,14 @@ def parse_repository(root_dir):
                     class_symbols.update(visitor.class_symbols)
                     raw_returns.update(visitor.raw_returns)
                     module_imports[module_name] = visitor.imports
+                    module_stars[module_name] = visitor.star_imports
                 except Exception as e:
                     parse_failures.append((file_path, "pass 1", str(e)))
 
     # Resolve return annotations now that every module's symbols are known.
     # A raw name like "TraceManager" means whatever it means in the module
     # that wrote it, so each is resolved against its own module's imports.
+    canonical = ReexportResolver(local_symbols, module_imports, module_stars)
     return_types = {}
     for func_fqn, raw in raw_returns.items():
         owner = func_fqn.rsplit(".", 1)[0]
@@ -1005,8 +1145,8 @@ def parse_repository(root_dir):
         imports = module_imports.get(module_of, {})
 
         resolved = None
-        if raw in imports and imports[raw] in class_symbols:
-            resolved = imports[raw]
+        if raw in imports and canonical(imports[raw]) in class_symbols:
+            resolved = canonical(imports[raw])
         elif module_of and f"{module_of}.{raw}" in class_symbols:
             resolved = f"{module_of}.{raw}"
         elif raw in class_symbols:
@@ -1025,7 +1165,7 @@ def parse_repository(root_dir):
     for root, dirs, files in os.walk(root_dir):
         dirs[:] = [
             d for d in dirs
-            if d not in exclude_dirs
+            if d not in EXCLUDED_DIRS
             and not is_environment_dir(os.path.join(root, d))
         ]
         for file in files:
@@ -1041,7 +1181,7 @@ def parse_repository(root_dir):
 
                     tree = ast.parse(source, filename=file_path)
                     visitor = CodeASTVisitor(module_name, local_symbols, class_symbols,
-                                             return_types, is_package)
+                                             return_types, is_package, canonical)
                     visitor.visit(tree)
 
                     # Appended after the walk: the `__main__` guard that makes

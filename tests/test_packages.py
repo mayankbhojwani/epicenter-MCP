@@ -169,3 +169,110 @@ def test_undeclared_src_directory_keeps_its_name(parsed):
     titles = {n["title"] for n in nodes}
     assert "src.app.work" in titles
     assert "app.work" not in titles
+
+
+@pytest.mark.parametrize("metadata", [
+    {"pyproject.toml": '[build-system]\nbuild-backend = "flit_core.buildapi"\n'},
+    {"setup.py": 'from setuptools import setup\nsetup(package_dir={"": "src"})\n'},
+], ids=["flit", "setup.py"])
+def test_src_layout_needs_no_declaration(parsed, metadata):
+    """Flit and setuptools find src/ themselves, and setup.py cannot be read
+    without running it, so most src projects declare nothing readable."""
+    _, edges = parsed({**SRC_LAYOUT, **metadata})
+    assert ("mypkg.app.work", "mypkg.store.save") in call_edges(edges)
+
+
+def test_src_imported_by_name_is_not_a_layout(parsed):
+    """Applications do write `from src.store import save`, with no
+    src/__init__.py. Dropping the name there would break every import."""
+    _, edges = parsed({
+        "pyproject.toml": "[project]\nname = 'thing'\n",
+        "src/store.py": "def save(row): ...\n",
+        "main.py": """
+            from src.store import save
+
+            def work(row):
+                save(row)
+        """,
+    })
+    assert ("main.work", "src.store.save") in call_edges(edges)
+
+
+def edge_set(edges):
+    return {(e["source"], e["target"], e["edge_type"]) for e in edges}
+
+
+def test_import_through_package_reaches_the_definition(parsed):
+    """`from ..shapes import Tag` names pkg.shapes.Tag, but the class is
+    pkg.shapes.tag.Tag. Werkzeug's ETags lost its real users this way."""
+    _, edges = parsed({
+        "pkg/__init__.py": "",
+        "pkg/shapes/__init__.py": "from .tag import Tag as Tag\n",
+        "pkg/shapes/tag.py": """
+            class Tag:
+                @classmethod
+                def parse(cls, value): ...
+        """,
+        "pkg/web/__init__.py": "",
+        "pkg/web/direct.py": """
+            from ..shapes import Tag
+
+            def read(value):
+                return Tag.parse(value)
+
+            def annotated(tag: Tag):
+                tag.parse("x")
+        """,
+        "pkg/web/aliased.py": """
+            from .. import shapes as sh
+
+            def read(value):
+                return sh.Tag.parse(value)
+
+            class Child(sh.Tag): ...
+        """,
+    })
+    found = edge_set(edges)
+    for caller in ("direct.read", "direct.annotated", "aliased.read"):
+        assert (f"pkg.web.{caller}", "pkg.shapes.tag.Tag.parse", "calls") in found
+    assert ("pkg.web.direct", "pkg.shapes.tag.Tag", "imports") in found
+    assert ("pkg.web.aliased.Child", "pkg.shapes.tag.Tag", "inherits") in found
+
+
+def test_chained_star_reexports_reach_the_definition(parsed):
+    """networkx publishes nearly everything through nested star imports."""
+    _, edges = parsed({
+        "pkg/__init__.py": "from pkg.algos import *\n",
+        "pkg/algos/__init__.py": "from pkg.algos.paths import *\n",
+        "pkg/algos/paths.py": "def shortest(g): ...\n",
+        "use.py": """
+            import pkg as p
+
+            def run(g):
+                return p.shortest(g)
+        """,
+    })
+    assert ("use.run", "pkg.algos.paths.shortest") in call_edges(edges)
+
+
+def test_circular_reexports_terminate(parsed):
+    _, edges = parsed({
+        "a.py": "from b import thing\nfrom b import *\n",
+        "b.py": "from a import thing\nfrom a import *\n",
+        "use.py": "from a import thing\n\ndef run():\n    thing()\n",
+    })
+    assert any(source == "use.run" for source, _ in call_edges(edges))
+
+
+def test_import_at_the_foot_of_a_module_is_seen_by_functions_above(parsed):
+    """Where a circular import forces it to the bottom, as in werkzeug.http."""
+    _, edges = parsed({
+        "store.py": "def save(row): ...\n",
+        "app.py": """
+            def work(row):
+                st.save(row)
+
+            import store as st
+        """,
+    })
+    assert ("app.work", "store.save") in call_edges(edges)
