@@ -8,6 +8,8 @@ than against flat single-directory samples.
 
 import os
 
+import pytest
+
 from epicenter.pipeline import parse_repository
 from tests.conftest import call_edges, roles_of
 
@@ -115,3 +117,55 @@ def test_environment_directories_are_not_walked(project, tmp_path):
     assert any("go" in t for t in titles)
     assert not any("library_thing" in t for t in titles)
     assert not any("another_thing" in t for t in titles)
+
+
+SRC_LAYOUT = {
+    "src/mypkg/__init__.py": "",
+    "src/mypkg/store.py": "def save(row): ...\n",
+    "src/mypkg/app.py": """
+        from mypkg.store import save
+
+        def work(row):
+            save(row)
+    """,
+}
+
+
+@pytest.mark.parametrize("config", [
+    '[tool.setuptools]\npackages = ["src/mypkg"]\n',
+    '[tool.setuptools]\npackage-dir = {"" = "src"}\n',
+    '[tool.setuptools.packages.find]\nwhere = ["src"]\n',
+], ids=["packages", "package-dir", "find-where"])
+def test_setuptools_src_layout_resolves_absolute_imports(parsed, config):
+    """Code under src/ imports itself as `mypkg`, never `src.mypkg`."""
+    pytest.importorskip("tomllib")    # stdlib from 3.11; no detection on 3.10
+    _, edges = parsed({
+        **SRC_LAYOUT,
+        "pyproject.toml": config,
+    })
+    assert ("mypkg.app.work", "mypkg.store.save") in call_edges(edges)
+
+
+def test_hatch_src_layout_resolves_absolute_imports(parsed):
+    pytest.importorskip("tomllib")
+    _, edges = parsed({
+        **SRC_LAYOUT,
+        "pyproject.toml": """
+            [tool.hatch.build.targets.wheel]
+            packages = ["src/mypkg"]
+        """,
+    })
+    assert ("mypkg.app.work", "mypkg.store.save") in call_edges(edges)
+
+
+def test_undeclared_src_directory_keeps_its_name(parsed):
+    """A directory merely called src may be a real package, so it is only
+    stripped when pyproject.toml declares it as a layout."""
+    nodes, _ = parsed({
+        "src/__init__.py": "",
+        "src/app.py": "def work(): ...\n",
+        "pyproject.toml": "[project]\nname = 'thing'\n",
+    })
+    titles = {n["title"] for n in nodes}
+    assert "src.app.work" in titles
+    assert "app.work" not in titles

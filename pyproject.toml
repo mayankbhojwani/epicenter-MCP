@@ -1,6 +1,6 @@
 [project]
 name = "epicenter-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Name a symbol; see everything that shakes. Python impact analysis over MCP."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,9 +32,9 @@ workbench = ["streamlit"]
 dev = ["pytest"]
 
 [project.urls]
-Homepage = "https://github.com/mayankbhojwani/Code-Reviewer-MCP"
-Repository = "https://github.com/mayankbhojwani/Code-Reviewer-MCP"
-Issues = "https://github.com/mayankbhojwani/Code-Reviewer-MCP/issues"
+Homepage = "https://github.com/mayankbhojwani/epicenter-MCP"
+Repository = "https://github.com/mayankbhojwani/epicenter-MCP"
+Issues = "https://github.com/mayankbhojwani/epicenter-MCP/issues"
 
 [project.scripts]
 epicenter = "epicenter.cli:main"

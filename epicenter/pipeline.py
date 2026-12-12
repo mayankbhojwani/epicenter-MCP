@@ -93,7 +93,8 @@ def src_layout_dirs(root_dir):
     """
     Top-level directories pyproject.toml declares as a src/ layout - a
     `packages` field pointing under a subdirectory (`src/mypackage`), via
-    either setuptools or hatchling. A file under one of these carries the
+    either setuptools or hatchling, or setuptools naming the directory itself
+    through `package-dir` or `packages.find.where`. A file under one of these carries the
     directory's name in its path but not in its import path, so the parser
     must drop it too: otherwise `from mypackage.x import y` inside
     src/mypackage/x.py never matches the symbol parsed from that file, and
@@ -122,15 +123,20 @@ def src_layout_dirs(root_dir):
         return set()
 
     package_lists = []
+    source_roots = []
 
     setuptools_cfg = tool.get("setuptools", {})
     if isinstance(setuptools_cfg, dict):
-        package_lists.append(setuptools_cfg.get("packages"))
+        packages = setuptools_cfg.get("packages")
+        package_lists.append(packages)
+        if isinstance(packages, dict):
+            find_cfg = packages.get("find")
+            where = find_cfg.get("where") if isinstance(find_cfg, dict) else None
+            if isinstance(where, list):
+                source_roots.extend(where)
         package_dir = setuptools_cfg.get("package-dir")
         if isinstance(package_dir, dict):
-            root_mapping = package_dir.get("")
-            if isinstance(root_mapping, str) and root_mapping:
-                package_lists.append([root_mapping])
+            source_roots.append(package_dir.get(""))
 
     hatch_cfg = tool.get("hatch", {})
     if isinstance(hatch_cfg, dict):
@@ -145,6 +151,14 @@ def src_layout_dirs(root_dir):
         for entry in packages:
             if isinstance(entry, str) and "/" in entry:
                 dirs.add(entry.split("/")[0])
+
+    # These name the directory itself rather than a package inside it. "." is
+    # the project root, and only a single leading directory can be stripped.
+    for entry in source_roots:
+        if isinstance(entry, str):
+            entry = os.path.normpath(entry)
+            if entry not in (".", "..") and "/" not in entry:
+                dirs.add(entry)
 
     return dirs
 

@@ -2,11 +2,25 @@
 
 **Name a symbol. See everything that shakes.**
 
+[![PyPI](https://img.shields.io/pypi/v/epicenter-mcp)](https://pypi.org/project/epicenter-mcp/)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![MCP](https://img.shields.io/badge/MCP-server-8A2BE2)
+![Tests](https://img.shields.io/badge/tests-80-brightgreen)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 Epicenter parses a Python codebase into a dependency graph, then walks that graph *backwards* to answer the question developers actually ask before touching code:
 
 > **"If I change this, what breaks?"**
 
 It finds indirect callers that text search cannot see, tells you which of them no test reaches, and exposes all of it over [MCP](https://modelcontextprotocol.io) so AI coding assistants can consult real structure instead of inferring it from grep.
+
+### At a glance
+
+- **Published on PyPI** as [`epicenter-mcp`](https://pypi.org/project/epicenter-mcp/). One command adds it to Claude Code: `claude mcp add epicenter -- uvx epicenter-mcp`.
+- **Impact analysis, test reachability, dead code, and change coupling mined from git history**, all from one static call graph built with Python's `ast`.
+- **Tested on real code it wasn't written for:** pydantic, networkx and the MCP SDK. Indexing networkx (580 files, 8,337 symbols) takes about 3 s.
+- **Dead-code false positives cut from 581 to 7 on networkx**, by handling the ways frameworks call code without a visible call edge.
+- **80 tests**, nearly all regressions for bugs found by running it on other people's code.
 
 ---
 
@@ -220,7 +234,7 @@ Python only.
 | Dead-code candidates | 1 | 3 | 42 | 229 | 7 |
 | Index time | <0.1s | 0.3s | 0.7s | 1.1s | 3s |
 
-Every one of those dead-code numbers started far higher. On the application it was 25, on networkx 581. Each round of checking the false positives by hand exposed a distinct gap — callbacks passed but never called, return annotations, relative imports, a package losing its own name, and same-module inheritance building its edge from the import map alone. Running it against code neither of us wrote found far more than self-analysis ever did.
+Every one of those dead-code numbers started far higher. On the application it was 25, on networkx 581. Each round of checking the false positives by hand exposed a distinct gap — callbacks passed but never called, return annotations, relative imports, a package losing its own name, and same-module inheritance building its edge from the import map alone. Running it against code I didn't write found far more than self-analysis ever did.
 
 Dynamic dispatch is handled rather than conceded. A method whose name is called on a receiver that could not be typed — `registry[key](...).solve()` — is treated as live, and so are subclass overrides of any live method, since calling a base method runs whichever override the instance carries. Neither invents a dependency edge: the call is real but its destination is genuinely unknown, and corrupting impact analysis to tidy up a different report would be the wrong trade.
 
@@ -234,7 +248,7 @@ The 7 that survive on networkx are backend-interface methods and test helpers re
 pytest tests -q
 ```
 
-74 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
+80 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
 
 ---
 
