@@ -131,15 +131,17 @@ SRC_LAYOUT = {
 }
 
 
-def test_setuptools_src_layout_resolves_absolute_imports(parsed):
+@pytest.mark.parametrize("config", [
+    '[tool.setuptools]\npackages = ["src/mypkg"]\n',
+    '[tool.setuptools]\npackage-dir = {"" = "src"}\n',
+    '[tool.setuptools.packages.find]\nwhere = ["src"]\n',
+], ids=["packages", "package-dir", "find-where"])
+def test_setuptools_src_layout_resolves_absolute_imports(parsed, config):
     """Code under src/ imports itself as `mypkg`, never `src.mypkg`."""
     pytest.importorskip("tomllib")    # stdlib from 3.11; no detection on 3.10
     _, edges = parsed({
         **SRC_LAYOUT,
-        "pyproject.toml": """
-            [tool.setuptools]
-            packages = ["src/mypkg"]
-        """,
+        "pyproject.toml": config,
     })
     assert ("mypkg.app.work", "mypkg.store.save") in call_edges(edges)
 

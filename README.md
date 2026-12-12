@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/epicenter-mcp)](https://pypi.org/project/epicenter-mcp/)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![MCP](https://img.shields.io/badge/MCP-server-8A2BE2)
-![Tests](https://img.shields.io/badge/tests-78-brightgreen)
+![Tests](https://img.shields.io/badge/tests-80-brightgreen)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 Epicenter parses a Python codebase into a dependency graph, then walks that graph *backwards* to answer the question developers actually ask before touching code:
@@ -20,7 +20,7 @@ It finds indirect callers that text search cannot see, tells you which of them n
 - **Impact analysis, test reachability, dead code, and change coupling mined from git history**, all from one static call graph built with Python's `ast`.
 - **Tested on real code it wasn't written for:** pydantic, networkx and the MCP SDK. Indexing networkx (580 files, 8,337 symbols) takes about 3 s.
 - **Dead-code false positives cut from 581 to 7 on networkx**, by handling the ways frameworks call code without a visible call edge.
-- **78 tests**, nearly all regressions for bugs found by running it on other people's code.
+- **80 tests**, nearly all regressions for bugs found by running it on other people's code.
 
 ---
 
@@ -248,7 +248,7 @@ The 7 that survive on networkx are backend-interface methods and test helpers re
 pytest tests -q
 ```
 
-78 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
+80 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
 
 ---
 
