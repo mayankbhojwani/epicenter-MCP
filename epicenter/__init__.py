@@ -9,4 +9,4 @@ the CodeGraph class; the CLI lives in `epicenter.cli` and the MCP server in
 from .graph import CodeGraph, Impacted
 
 __all__ = ["CodeGraph", "Impacted"]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
