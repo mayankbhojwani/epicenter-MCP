@@ -146,3 +146,19 @@ def test_untracked_directory_inside_a_repository_has_no_history(repo):
     git(repo.root, "commit", "-q", "-m", "ignore vendor")
 
     assert analyze_history(str(vendored)) is None
+
+
+def test_src_layout_history_uses_import_names(repo):
+    """History must name symbols the way the parser does, or coupling never
+    joins up with the rest of the graph."""
+    pytest.importorskip("tomllib")
+    repo({
+        "pyproject.toml": '[tool.setuptools]\npackages = ["src/mypkg"]\n',
+        "src/mypkg/__init__.py": "",
+        "src/mypkg/mod.py": "def alpha():\n    return 1\n",
+    }, "initial")
+    repo({"src/mypkg/mod.py": "def alpha():\n    return 2\n"}, "edit")
+
+    _, counts, _ = analyze_history(str(repo.root))
+    assert counts["mypkg.mod.alpha"] == 2
+    assert not any(name.startswith("src.") for name in counts)
