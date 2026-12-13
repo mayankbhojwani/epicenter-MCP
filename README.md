@@ -8,6 +8,8 @@
 ![Tests](https://img.shields.io/badge/tests-87-brightgreen)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+> **Status: finished, not actively developed.** It works and is on PyPI, but I tested whether it helps an AI coding assistant and it didn't, so I've stopped adding features. See [Does it help an AI assistant?](#-does-it-help-an-ai-assistant) below.
+
 Epicenter parses a Python codebase into a dependency graph, then walks that graph *backwards* to answer the question developers actually ask before touching code:
 
 > **"If I change this, what breaks?"**
@@ -21,14 +23,15 @@ It finds indirect callers that text search cannot see, tells you which of them n
 - **Tested on real code it wasn't written for:** pydantic, networkx and the MCP SDK. Indexing networkx (580 files, 8,337 symbols) takes about 3.5 s.
 - **Dead-code false positives cut from 581 to 7 on networkx**, by handling the ways frameworks call code without a visible call edge.
 - **87 tests**, nearly all regressions for bugs found by running it on other people's code.
+- **Benchmarked against plain Claude** on 10 real refactoring commits. It made no difference to the outcome, and the test exposed two bugs that are now fixed.
 
 ---
 
 ## Why this exists
 
-AI coding assistants reason about repository structure by searching text and guessing. They miss indirect callers, inherited overrides, and cross-module chains. A parsed call graph doesn't — it knows that editing `fetch_graph_data` reaches `CuriosityEngine.__init__` two hops away, and it can show the chain.
+The bet was that AI coding assistants reason about repository structure by searching text and guessing, so they would miss indirect callers, inherited overrides, and cross-module chains. A parsed call graph doesn't: it knows that editing `fetch_graph_data` reaches `CuriosityEngine.__init__` two hops away, and it can show the chain.
 
-That precision is the product. The graph is the means.
+The graph does what it says. Whether an assistant needs it turned out to be a different question; [the benchmark](#-does-it-help-an-ai-assistant) answers it.
 
 ---
 
@@ -244,6 +247,30 @@ The 7 that survive on networkx are backend-interface methods and test helpers re
 
 ---
 
+## 🔬 Does it help an AI assistant?
+
+I took 10 real refactoring commits from attrs, rich, Werkzeug, networkx, httpx and Click, such as renaming a class, moving a module, or replacing a helper used across a package. For each one, a fresh Claude agent got the same task twice, once with Epicenter and once without. Each attempt was graded with the project's own tests from the real commit, plus a check that the requested change was actually made. The tasks, prompts and scoring rules were fixed before any attempt ran.
+
+| | Without Epicenter | With Epicenter |
+|---|---|---|
+| Tasks passed | 9 of 10 | 9 of 10 |
+| Tokens | 862k | 916k (+6%) |
+| Time | 10.2 min | 11.7 min (+15%) |
+| Tool calls | 67 | 78 |
+
+Both arms failed the same task, on a test that expects the output of a bug upstream left behind; both agents fixed the bug. One run each, so the cost differences may be noise, but there is no sign of a benefit.
+
+**Why it didn't help.** On well-known libraries with clear instructions, plain text search already finds the callers, and the model did not miss any. These were also the cases where a call graph has the least to add. Large unfamiliar codebases, vague requests and weaker models were not tested.
+
+**What it found instead.** Epicenter itself had two bugs on this code, both fixed in 0.1.1:
+
+- A name imported through a package's `__init__` was linked to the package path, where no symbol exists, so its callers vanished. For Werkzeug's `ETags` it reported 3 affected modules and missed every module that used the class directly.
+- `src/` layouts were only recognised when `pyproject.toml` declared them, which Flit, `setup.py` and setuptools' defaults don't do. Six of the ten repositories were indexed under the wrong names.
+
+Fixing them roughly doubled the dependency edges found on networkx, Werkzeug and Click. Running it against real code found more than self-analysis ever did, again.
+
+---
+
 ## 🧪 Tests
 
 ```bash
@@ -266,12 +293,14 @@ Python 3.10+ · NetworkX · SQLite · `ast` · MCP SDK · Streamlit (workbench o
 
 ---
 
-## 🗺️ Roadmap
+## 🗺️ Ideas not pursued
 
-- [ ] **Diff blast radius** — impact analysis across a branch or PR rather than a single symbol.
-- [ ] **Context packing** — the minimal token-budgeted set of definitions needed to modify a symbol.
-- [ ] **Real name resolution** — delegate to `pyright` for what heuristics cannot reach.
-- [ ] **Subsystem detection** — community detection on the module graph, rendered as Mermaid.
+Left here for anyone who picks it up. Test whether someone wants each one before building it.
+
+- **Diff blast radius:** impact across a branch or PR, posted as a review comment. This one helps a human reviewer and doesn't depend on beating an assistant at search.
+- **Context packing:** the smallest token-budgeted set of definitions needed to change a symbol.
+- **Real name resolution:** delegate to `pyright` for what heuristics cannot reach.
+- **Subsystem detection:** community detection on the module graph, rendered as Mermaid.
 
 ---
 
@@ -282,3 +311,5 @@ This began as a Wikipedia "rabbit hole" explorer, became a codebase path-finder 
 The path-ranking framing didn't survive contact with the problem — its own worked example returned four suggestions with identical scores, three terminating in `range`, `enumerate`, and `set`. Serendipity is a *recommender-systems* metric: wandering is the point on Wikipedia, but nobody wants to wander their codebase. They want a specific answer to a specific, anxious question.
 
 The graph was worth keeping. The objective on top of it was not. `engine.py` and `app.py` retain the older direction and still run.
+
+Epicenter's own objective then met the same test. Benchmarked on real refactors, it answered its question correctly but didn't change what an AI assistant got right, so the project stops here: working, published, and measured.
