@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/epicenter-mcp)](https://pypi.org/project/epicenter-mcp/)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![MCP](https://img.shields.io/badge/MCP-server-8A2BE2)
-![Tests](https://img.shields.io/badge/tests-87-brightgreen)
+![Tests](https://img.shields.io/badge/tests-108-brightgreen)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 > **Status: finished, not actively developed.** It works and is on PyPI, but I tested whether it helps an AI coding assistant and it didn't, so I've stopped adding features. See [Does it help an AI assistant?](#-does-it-help-an-ai-assistant) below.
@@ -22,7 +22,7 @@ It finds indirect callers that text search cannot see, tells you which of them n
 - **Impact analysis, test reachability, dead code, and change coupling mined from git history**, all from one static call graph built with Python's `ast`.
 - **Tested on real code it wasn't written for:** pydantic, networkx and the MCP SDK. Indexing networkx (580 files, 8,337 symbols) takes about 3.5 s.
 - **Dead-code false positives cut from 581 to 7 on networkx**, by handling the ways frameworks call code without a visible call edge.
-- **87 tests**, nearly all regressions for bugs found by running it on other people's code.
+- **108 tests**, nearly all regressions for bugs found by running it on other people's code.
 - **Benchmarked against plain Claude** on 10 real refactoring commits. It made no difference to the outcome, and the test exposed two bugs that are now fixed.
 
 ---
@@ -206,10 +206,11 @@ Libraries need one more root. Their callers live outside the codebase entirely, 
 
 Resolution is heuristic, not a type checker. It is **incomplete, and errors run toward under-reporting**: a listed caller is reliable, but *"nothing depends on this"* is the answer to distrust.
 
-Resolved: constructor assignments, parameter and return annotations, `X | None` unions, class-body annotations (dataclass, pydantic, attrs), `self` attributes and attributes read into locals, async methods and awaited calls, closures, class-qualified calls, callbacks and bound-method references, relative imports, and package re-exports.
+Resolved: constructor assignments, parameter and return annotations, `X | None` unions, class-body annotations (dataclass, pydantic, attrs), `self` attributes and attributes read into locals, async methods and awaited calls, closures, class-qualified calls, callbacks and bound-method references, relative imports, package re-exports, and Django models named in strings (`ForeignKey("app.Model")`, `settings.AUTH_USER_MODEL`).
 
 Not resolved:
 
+- **Other names in strings** — Django's `include("app.urls")`, middleware settings, and Celery beat schedules
 - **Unannotated indirection** — `get_connection().execute()` where nothing declares a return type. An `Any` annotation carries no information either.
 - **Containers** — `handlers = [Foo()]` then `handlers[0].run()`
 - **Reassignment** — last-write-wins, so a variable changing type mid-function records wrong
@@ -277,7 +278,7 @@ Fixing them roughly doubled the dependency edges found on networkx, Werkzeug and
 pytest tests -q
 ```
 
-87 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
+108 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
 
 ---
 

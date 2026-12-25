@@ -54,6 +54,9 @@ EXCLUDED_DIRS = {
     "site-packages", "build", "dist", ".eggs",
 }
 
+# Django fields that point at another model, and may name it in a string.
+DJANGO_RELATION_FIELDS = {"ForeignKey", "OneToOneField", "ManyToManyField"}
+
 # `import src.x` / `from src import x`: code that names src as a package.
 SRC_IMPORT = re.compile(r"^\s*(?:from|import)\s+src\b", re.MULTILINE)
 
@@ -318,6 +321,90 @@ class ReexportResolver:
         return None
 
 
+def assigned_string(body, name):
+    """The string literal assigned to `name` directly in a body, or None."""
+    for statement in body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        if (
+            any(isinstance(t, ast.Name) and t.id == name for t in targets)
+            and isinstance(statement.value, ast.Constant)
+            and isinstance(statement.value.value, str)
+        ):
+            return statement.value.value
+    return None
+
+
+class DjangoModels:
+    """
+    Resolves the models Django names in strings.
+
+    `ForeignKey("db.Issue")` means the model Issue in the app labelled "db",
+    and `settings.AUTH_USER_MODEL` holds a name of the same form. Neither has
+    an import or a reference in the syntax to follow, so this applies Django's
+    own rule instead: an app is the package holding a `models` module, and its
+    label is that package's last name unless its AppConfig sets another.
+
+    A name that is unknown, or that could mean two models, resolves to None.
+    """
+    def __init__(self):
+        self.models = {}          # app package -> {lowercase name: {symbols}}
+        self.labels = {}          # app package -> label set by its AppConfig
+        self.user_models = set()  # every value given to AUTH_USER_MODEL
+
+    def add_module(self, module_name, tree):
+        """Records what one module contributes. Called for each in pass 1."""
+        user_model = assigned_string(tree.body, "AUTH_USER_MODEL")
+        if user_model:
+            self.user_models.add(user_model)
+
+        parts = module_name.split(".")
+        classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+        if "models" in parts:
+            app = ".".join(parts[:parts.index("models")])
+            names = self.models.setdefault(app, {})
+            for node in classes:
+                # Django compares model names without regard to case.
+                names.setdefault(node.name.lower(), set()).add(f"{module_name}.{node.name}")
+        elif parts[-1] == "apps":
+            for node in classes:
+                label = assigned_string(node.body, "label")
+                if label:
+                    self.labels[".".join(parts[:-1])] = label
+
+    def resolve(self, node, module_name):
+        """The model an expression names, as written in `module_name`."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return self._named(node.value, module_name)
+        if isinstance(node, ast.Attribute) and node.attr == "AUTH_USER_MODEL":
+            # Settings files that disagree leave no way to tell which applies.
+            if len(self.user_models) == 1:
+                return self._named(next(iter(self.user_models)), module_name)
+        return None
+
+    def _named(self, name, module_name):
+        label, dot, model = name.rpartition(".")
+        if dot:
+            apps = [
+                app for app in self.models
+                if self.labels.get(app, app.rsplit(".", 1)[-1]) == label
+            ]
+        else:
+            # No label: the app the naming module itself belongs to.
+            apps = sorted(
+                (app for app in self.models if module_name.startswith(app + ".")),
+                key=len,
+            )[-1:]
+        found = set()
+        for app in apps:
+            found |= self.models[app].get(model.lower(), set())
+        return found.pop() if len(found) == 1 else None
+
+
 def annotation_raw_name(node):
     """
     The type name written in an annotation, before resolution.
@@ -435,10 +522,11 @@ class CodeASTVisitor(ast.NodeVisitor):
     and classifies nodes against the codebase symbol table.
     """
     def __init__(self, module_name, local_symbols, class_symbols=None, return_types=None,
-                 is_package=False, canonical=None):
+                 is_package=False, canonical=None, django_models=None):
         self.module_name = module_name
         self.is_package = is_package
         self.canonical = canonical or (lambda name: name)
+        self.django_models = django_models or DjangoModels()
         self.local_symbols = local_symbols
         self.class_symbols = class_symbols or set()
         self.return_types = return_types or {}
@@ -982,8 +1070,33 @@ class CodeASTVisitor(ast.NodeVisitor):
                     "target": resolved,
                     "edge_type": "calls"
                 })
+            if called_name.split(".")[-1] in DJANGO_RELATION_FIELDS:
+                self.record_model_references(node)
 
         self.generic_visit(node)
+
+    def record_model_references(self, node):
+        """
+        Links a model to those its relation field names in strings.
+
+        Credited to the class, unlike other class-body code, which belongs to
+        the module: other files use the model rather than its module, so an
+        edge from the module would end the chain of impact right here.
+        """
+        # Migrations repeat every field, as a record of what the models were.
+        if "migrations" in self.module_name.split("."):
+            return
+
+        named = node.args[:1] + [k.value for k in node.keywords if k.arg in ("to", "through")]
+        source = self.current_function or self.current_class or self.module_name
+        for expression in named:
+            target = self.django_models.resolve(expression, self.module_name)
+            if target and target != source:
+                self.edges.append({
+                    "source": source,
+                    "target": target,
+                    "edge_type": "references",
+                })
         
     def resolve_call(self, name, record_unresolved=True):
         if name in self.imports:
@@ -1103,6 +1216,7 @@ def parse_repository(root_dir):
     raw_returns = {}
     module_imports = {}
     module_stars = {}
+    django_models = DjangoModels()
     for root, dirs, files in os.walk(root_dir):
         dirs[:] = [
             d for d in dirs
@@ -1129,6 +1243,7 @@ def parse_repository(root_dir):
                     raw_returns.update(visitor.raw_returns)
                     module_imports[module_name] = visitor.imports
                     module_stars[module_name] = visitor.star_imports
+                    django_models.add_module(module_name, tree)
                 except Exception as e:
                     parse_failures.append((file_path, "pass 1", str(e)))
 
@@ -1181,7 +1296,7 @@ def parse_repository(root_dir):
 
                     tree = ast.parse(source, filename=file_path)
                     visitor = CodeASTVisitor(module_name, local_symbols, class_symbols,
-                                             return_types, is_package, canonical)
+                                             return_types, is_package, canonical, django_models)
                     visitor.visit(tree)
 
                     # Appended after the walk: the `__main__` guard that makes
