@@ -8,7 +8,9 @@
 ![Tests](https://img.shields.io/badge/tests-108-brightgreen)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-> **Status: finished, not actively developed.** It works and is on PyPI, but I tested whether it helps an AI coding assistant and it didn't, so I've stopped adding features. See [Does it help an AI assistant?](#-does-it-help-an-ai-assistant) below.
+> **Status: works, no major features planned.** I tested whether it helps an AI coding assistant and it didn't, so I now only fix gaps I find by running it on real code. See [Does it help an AI assistant?](#-does-it-help-an-ai-assistant) below.
+>
+> **PyPI is behind this repository.** It still has 0.1.0, without the `src/` layout, re-export and Django fixes described here. [Install from source](#from-source) to get them.
 
 Epicenter parses a Python codebase into a dependency graph, then walks that graph *backwards* to answer the question developers actually ask before touching code:
 
@@ -20,10 +22,10 @@ It finds indirect callers that text search cannot see, tells you which of them n
 
 - **Published on PyPI** as [`epicenter-mcp`](https://pypi.org/project/epicenter-mcp/). One command adds it to Claude Code: `claude mcp add epicenter -- uvx epicenter-mcp`.
 - **Impact analysis, test reachability, dead code, and change coupling mined from git history**, all from one static call graph built with Python's `ast`.
-- **Tested on real code it wasn't written for:** pydantic, networkx and the MCP SDK. Indexing networkx (580 files, 8,337 symbols) takes about 3.5 s.
+- **Tested on real code it wasn't written for:** pydantic, networkx, the MCP SDK and Plane's Django backend. Indexing networkx (580 files, 8,337 symbols) takes about 3.5 s.
 - **Dead-code false positives cut from 581 to 7 on networkx**, by handling the ways frameworks call code without a visible call edge.
 - **108 tests**, nearly all regressions for bugs found by running it on other people's code.
-- **Benchmarked against plain Claude** on 10 real refactoring commits. It made no difference to the outcome, and the test exposed two bugs that are now fixed.
+- **Benchmarked against plain Claude** on 10 real refactoring commits. It made no difference to the outcome, and the test exposed two bugs that are now fixed in this repository.
 
 ---
 
@@ -74,6 +76,15 @@ Changing db.save_user could affect 5 symbol(s):
 | `history [path]` | Mine git history for change coupling |
 | `stats` | Graph size, entrypoints, tests, coverage, unresolved calls |
 
+### From source
+
+For the fixes that aren't on PyPI yet:
+
+```bash
+git clone https://github.com/mayankbhojwani/epicenter-MCP
+pip install ./epicenter-MCP
+```
+
 ### From Claude Code
 
 One command, no install step — `uvx` fetches and runs it from PyPI on demand:
@@ -95,7 +106,7 @@ Or add it to `.mcp.json` in any project by hand:
 }
 ```
 
-(No `uv`? `pip install epicenter-mcp` and use `"command": "epicenter-mcp"` instead.)
+(No `uv`, or installed from source? Use `"command": "epicenter-mcp"` with no `args`, after `pip install epicenter-mcp` or the source install above.)
 
 Restart Claude Code and approve the server, then ask in plain language: *"what breaks if I change fetch_graph_data?"*
 
@@ -184,7 +195,7 @@ Getting dead code from noisy to useful meant handling four ways a framework invo
 | `@property` read as an attribute | Descriptor decorators marked implicit |
 | `Foo()` linking to `Foo`, never `Foo.__init__` | Reachability computed to a **fixpoint**, so a live class pulls in its dunders and whatever they call |
 
-On this repository that took the dead list from 46 entries to 1 — and the survivor is real.
+On this repository that took the dead list from 46 entries to 1. It is 3 today, and two of those are false positives: methods of `DjangoModels` in `pipeline.py` that the parser does call.
 
 ### Change coupling
 
@@ -210,7 +221,7 @@ Resolved: constructor assignments, parameter and return annotations, `X | None` 
 
 Not resolved:
 
-- **Other names in strings** — Django's `include("app.urls")`, middleware settings, and Celery beat schedules
+- **Other names in strings** — Django's `include("app.urls")`, middleware settings, and Celery beat schedules. On Plane, 14 of 47 Celery tasks had no non-test caller in the graph, but 11 of those are scheduled by name in a string. Search for the name before calling a task dead.
 - **Unannotated indirection** — `get_connection().execute()` where nothing declares a return type. An `Any` annotation carries no information either.
 - **Containers** — `handlers = [Foo()]` then `handlers[0].run()`
 - **Reassignment** — last-write-wins, so a variable changing type mid-function records wrong
@@ -230,17 +241,19 @@ Python only.
 
 ### Measured
 
-| | This repo | A 2,700-line app | mcp SDK | pydantic | networkx |
-|---|---|---|---|---|---|
-| Files | 18 | 21 | 123 | 105 | 580 |
-| Symbols | 241 | 126 | 1,407 | 2,300 | 8,337 |
-| Dependency edges | 295 | 293 | 3,017 | 4,610 | 25,638 |
-| Dead-code candidates | 1 | 3 | 39 | 229 | 7 |
-| Index time | <0.1s | 0.3s | 0.6s | 0.8s | 3.5s |
+| | This repo | A 2,700-line app | mcp SDK | pydantic | networkx | Plane backend |
+|---|---|---|---|---|---|---|
+| Files | 19 | 21 | 123 | 105 | 580 | 875 |
+| Symbols | 267 | 126 | 1,407 | 2,300 | 8,337 | 6,845 |
+| Dependency edges | 329 | 293 | 3,017 | 4,610 | 25,638 | 17,260 |
+| Dead-code candidates | 3 | 3 | 39 | 229 | 7 | 355 |
+| Index time | 0.3s | 0.3s | 0.6s | 0.8s | 3.5s | 2.6s |
 
-The 2,700-line app column predates 0.1.1 and has not been re-measured.
+This repo and [Plane](https://github.com/makeplane/plane)'s `apps/api` (commit `6f14055`) were measured with the current code. The mcp SDK, pydantic and networkx columns predate the Django model support, and the 2,700-line app predates 0.1.1. Plane's 355 candidates have not been checked by hand.
 
-Every one of those dead-code numbers started far higher. On the application it was 25, on networkx 581. Each round of checking the false positives by hand exposed a distinct gap — callbacks passed but never called, return annotations, relative imports, a package losing its own name, and same-module inheritance building its edge from the import map alone. Running it against code I didn't write found far more than self-analysis ever did.
+On Plane, resolving models named in strings raised the direct dependents found for `issue.py` from 81 to 87 of 87, and for `user.py` from 63 to 83 of 84.
+
+The dead-code numbers started far higher: 25 on the application, 581 on networkx. Each round of checking the false positives by hand exposed a distinct gap — callbacks passed but never called, return annotations, relative imports, a package losing its own name, and same-module inheritance building its edge from the import map alone. Running it against code I didn't write found far more than self-analysis ever did.
 
 Dynamic dispatch is handled rather than conceded. A method whose name is called on a receiver that could not be typed — `registry[key](...).solve()` — is treated as live, and so are subclass overrides of any live method, since calling a base method runs whichever override the instance carries. Neither invents a dependency edge: the call is real but its destination is genuinely unknown, and corrupting impact analysis to tidy up a different report would be the wrong trade.
 
@@ -263,7 +276,7 @@ Both arms failed the same task, on a test that expects the output of a bug upstr
 
 **Why it didn't help.** On well-known libraries with clear instructions, plain text search already finds the callers, and the model did not miss any. These were also the cases where a call graph has the least to add. Large unfamiliar codebases, vague requests and weaker models were not tested.
 
-**What it found instead.** Epicenter itself had two bugs on this code, both fixed in 0.1.1:
+**What it found instead.** Epicenter itself had two bugs on this code, both fixed in this repository but not yet on PyPI:
 
 - A name imported through a package's `__init__` was linked to the package path, where no symbol exists, so its callers vanished. For Werkzeug's `ETags` it reported 3 affected modules and missed every module that used the class directly.
 - `src/` layouts were only recognised when `pyproject.toml` declared them, which Flit, `setup.py` and setuptools' defaults don't do. Six of the ten repositories were indexed under the wrong names.
@@ -278,7 +291,7 @@ Fixing them roughly doubled the dependency edges found on networkx, Werkzeug and
 pytest tests -q
 ```
 
-108 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
+108 tests covering call resolution, storage, impact queries, reachability, package layout, dynamic dispatch, Django model strings, and history mining. Nearly all are regressions for bugs found by running Epicenter against real code — the realm-collision data loss, closures collapsing into one node, relative imports never resolving, a package losing its own name, and each framework-dispatch false positive in the dead-code list.
 
 ---
 
@@ -313,4 +326,4 @@ The path-ranking framing didn't survive contact with the problem — its own wor
 
 The graph was worth keeping. The objective on top of it was not. `engine.py` and `app.py` retain the older direction and still run.
 
-Epicenter's own objective then met the same test. Benchmarked on real refactors, it answered its question correctly but didn't change what an AI assistant got right, so the project stops here: working, published, and measured.
+Epicenter's own objective then met the same test. Benchmarked on real refactors, it answered its question correctly but didn't change what an AI assistant got right, so big features stop here. What continues is running it on real projects and fixing what that exposes.
